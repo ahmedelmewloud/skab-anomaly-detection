@@ -19,12 +19,9 @@ SKAB (Skoltech Anomaly Benchmark) : https://github.com/waico/SKAB
 - `notebooks/` : exploration
 - `article/` : brouillons de l'article
 
-## Reproduire les résultats
 
-Tout relancer en une commande (depuis la racine, environnement activé) :
-```bash
-./scripts/run_all.sh
 ```
+## Reproduire les résultats
 Détail des étapes :
 
 1. Cloner le dépôt
@@ -40,62 +37,56 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-3. Télécharger les données
+3. La commande unique
+
+    Tout relancer en une commande (depuis la racine, environnement activé) :
 ```bash
-./scripts/download_data.sh
+./scripts/run_all.sh
 ```
 
-4. Diagnostic des fichiers bruts (dates, doublons, ordre, trous)
+## Vérifications
+
+Depuis la racine, environnement activé.
+
+**1. Graines**
 ```bash
-python src/diagnostic.py
-python src/diagnostic_gaps.py
+grep -n "SEED\|random_state\|default_rng" src/*.py
+python src/step5B_evaluate.py > /dev/null && md5sum results/step5B_summary.csv
+python src/step5B_evaluate.py > /dev/null && md5sum results/step5B_summary.csv   # même empreinte
+rm -rf results/* && ./scripts/run_all.sh && git status                          # working tree clean
 ```
-Sorties : `results/journal_diagnostic.csv`, `results/journal_gaps.csv`
 
-
-
-
-5. Profil du normal et stationnarité (fichier `anomaly-free` uniquement)
+**2. Environnement figé**
 ```bash
-python src/step1_normal.py
+python --version                                                         # Python 3.12.3
+pip freeze | diff - requirements.txt && echo "ENVIRONNEMENT IDENTIQUE"
 ```
-Sorties : `results/normal_profile.csv`, `results/stationarity_normal.csv`, `results/normal_signals.png`
 
-6. ACP, T², SPE et contributions des capteurs (exemple visuel sur `valve1/1.csv`)
+**3. Absence de fuite temporelle**
 ```bash
-python src/step2_pca.py
+sed -n 8,12p src/common.py                                    # découpage par fichier : NORMAL / DEV / TEST
+grep -n "\.fit" src/*.py                                      # fit sur le normal uniquement
+grep -n "for p in DEV\|for p in TEST\|chosen" src/step*.py    # réglage sur DEV, test lit le réglage choisi
+sed -n 65,67p src/common.py                                   # persistance : rolling aligné à droite
+grep -n "shift\|interpol\|bfill\|center" src/*.py             # shift vers le passé, aucune interpolation
 ```
-Sorties : `results/step2_pca_loadings.csv`, `results/step2_normal_scores.csv`, `results/step2_contributions_demo.csv`, `results/step2_scores_demo.png`
 
-7. Comparaison des scores (T², SPE, Isolation Forest, résidu de prévision) sur le dev-set `valve1`
+Test de causalité (couper la fin d'un fichier ne change pas les alertes avant la coupure) :
 ```bash
-python src/step3_compare.py
+python - <<'EOF'
+import sys, numpy as np; sys.path.insert(0, "src")
+from common import *
+normal, sensors, scaler, pca, cum = fit_normal()
+ok = True
+for p in TEST:
+    d = load(p)
+    full = alerts(spe_calibrated(d, sensors, scaler, pca, 300, "centre_echelle"), 9.0, 10)
+    for t in (400, 700, len(d) // 2):
+        cut = alerts(spe_calibrated(d.iloc[:t], sensors, scaler, pca, 300, "centre_echelle"), 9.0, 10)
+        ok &= np.array_equal(cut, full[:t])
+print("causal:", ok)   # causal: True
+EOF
 ```
-Sortie : `results/step3_comparison_dev.csv`
-
-8. Seuil et persistance, réglés sur le dev-set `valve1`
-```bash
-python src/step4A_threshold.py   # A : normal appris une fois sur anomaly-free
-python src/step4B_threshold.py   # B : recalibrage sur le début de chaque fichier
-```
-Sorties : `results/step4A_tradeoff_dev.csv`, `results/step4A_chosen.csv`, `results/step4A_tradeoff.png`, `results/step4B_tradeoff_dev.csv`, `results/step4B_chosen.csv`, `results/step4B_tradeoff.png`
-
-9. Évaluation par événement sur le jeu de test (`valve2` + `other`), comparée à un détecteur aléatoire
-```bash
-python src/step5A_evaluate.py    # lit results/step4A_chosen.csv
-python src/step5B_evaluate.py    # lit results/step4B_chosen.csv (et step5A_summary.csv pour la comparaison A/B)
-```
-Sorties : `results/step5A_test_events.csv`, `results/step5A_summary.csv`, `results/step5B_test_events.csv`, `results/step5B_summary.csv`, `results/step5B_summary_clean_calib.csv` (sans les fichiers dont la fenêtre de calibration contient une anomalie)
-
-10. Incertitude (bootstrap par fichier) et ablation sur le jeu de test
-```bash
-python src/step6_uncertainty_ablation.py   # lit step4A_chosen.csv, step4B_chosen.csv, step4B_tradeoff_dev.csv
-```
-Sorties : `results/step6_uncertainty.csv`, `results/step6_ablation.csv`
-
-L'article se trouve dans `article/rapport.md`.
-
-L'ordre compte : l'étape 5A dépend de 4A, l'étape 5B dépend de 4B (et de 5A pour la comparaison). Toutes les commandes se lancent depuis la racine du dépôt.
 
 ## Code partagé
 `src/common.py` regroupe ce qui est commun aux étapes 2 à 5 : chemins et découpage dev/test, chargement des fichiers, apprentissage du normal (normalisation + ACP à 90 % de variance), scores T²/SPE, recalibrage par fichier, alertes avec persistance, comptage par événement, règle de choix (rappel ≥ 0,9 et ≤ 2 fausses alertes/h) et détecteur aléatoire.
